@@ -1,11 +1,16 @@
-How often a creature acts. There is exactly **one** number that decides
-this, and `:Basic()` takes **three** that look like it — the other two are
-rolled, stored, saved to your character file, and never read by anything.
+How often a creature acts. Content declares it as **`speed`**, the first
+argument of `:Basic()`, and it is a **rate**: 100 is a person's pace, 50
+is half of it, 200 is twice. It is the same figure the status line prints
+as `Sp:`.
 
-The live one is `ttmb`, and the first thing to know about it is that it is
-a **duration, not a rate**. It is how many time units one action costs.
-**Higher is slower.** A creature with `ttmb` 700 acts more often than one
-with 1500.
+Internally the scheduler works in the opposite direction. `ttmb` is a
+**duration** — how many time units one action costs — so **higher is
+slower**, and a creature with `ttmb` 700 acts more often than one with
+1500. `XCreature::SpeedToTurnTime()` is the single place the two meet.
+
+`:Basic()` still takes one more number that looks like speed and is not:
+`attack_energy` is rolled, stored, saved to your character file, and
+never read by anything. See [Attack time](#attack-time-is-still-unbuilt).
 
 ---
 
@@ -14,24 +19,27 @@ with 1500.
 `ttmb` lives on `XObject` (`engine/xobject.h:163`) — "basis of time to
 move" — with `ttm`, the countdown to this object's next turn.
 
-For a creature it is set once, at construction, from the **second**
-argument of `:Basic()`:
+For a creature it is set once, at construction, by inverting the declared
+speed:
 
 ```cpp
 // creature/anycr.cpp:89
-ttmb = cr->move_energy.Throw();
+ttmb = XCreature::SpeedToTurnTime(cr->speed.Throw());
 ttm  = ttmb;
+
+// creature/creature.h
+return speed > 0 ? 100000 / speed : 1000;
 ```
 
 For the hero it is set from the race table, through a named setter:
 
 ```lua
--- world/hero.lua:223
-SetMoveEnergy(hero, race.speed)
+-- world/hero.lua
+SetSpeed(hero, race.speed)
 ```
 
-`world/hero.lua:33` describes the field correctly — *"how long a turn
-takes; `0d0+1000` is ordinary"*. All seven races are 1000.
+All seven races are `"0d0+100"` — the pace everything else is measured
+against.
 
 ---
 
@@ -174,88 +182,55 @@ source of confusion in this system, including in the previous version of
 this document.
 
 ---
+## Attack time is still unbuilt
 
-## The two dead arguments
-
-`MonsterBuilder::Basic()` (`creature/anycr.cpp:378`) takes
+`MonsterBuilder::Basic()` takes
 
 ```
-:Basic(speed, move_energy, attack_energy, size, weight)
+:Basic(speed, attack_energy, size, weight)
 ```
 
-and the constructor at `creature/anycr.cpp:92-94` turns three of them into
-plain ints:
+and the constructor turns the second into a plain int
+(`creature/anycr.cpp`), which is serialized and **never read**. 47 of the
+104 creatures give it a value different from their speed, so a separate
+attack speed was clearly meant.
 
-```cpp
-attack_energy = cr->attack_energy.Throw();
-move_energy   = cr->move_energy.Throw();
-base_speed    = cr->speed.Throw();
-```
+`XCreature::MeleeAttack()` separately computes a per-blow time cost from
+the weapon's use time — `GetUseTime()` is `1000 - level * 30`, so an
+attack costs exactly one move at no skill and 3% less per skill point —
+and then throws that away too. Every action in the game is charged the
+same flat `ttm += GetSpeed()`.
 
-All three are serialized together (`creature/creature.h:650`). **None of
-the three is ever read.** Only line 89's separate roll into `ttmb` does
-anything.
-
-### base_speed — the first argument
-
-Dead. And it is the one that carries the design intent: 26 distinct values
-across the world's creatures, evidently hand-tuned, all of them inert.
-
-It also reads as a **rate** — low is slow, high is fast — which is the
-opposite convention to the argument beside it. The two neighbouring
-arguments of `:Basic()` are in opposite units.
-
-The clearest demonstration of what this costs:
-
-| Creature | 1st arg (dead) | 2nd arg (live) | Actual speed |
-|---|---|---|---|
-| gray ooze | `1d10+40` | `0d0+1000` | the hero's |
-| Gekta | `1d10+200` | `0d0+1000` | the hero's |
-
-A five-to-one intended spread, and an ooze that keeps pace with a running
-adventurer.
-
-### attack_energy — the third argument
-
-Dead, and covered in more detail in [#14](../issues/14), which needs the same machinery.
-47 of the 104 creatures give it a value different from their
-`move_energy`, so a separate attack speed was clearly meant. Nothing reads
-it, and `XCreature::MeleeAttack()` separately computes a per-blow time
-cost from the weapon's use time and then throws that away too: every
-action in the game is charged the same flat `ttm += GetSpeed()`.
-
-### A latent trap
-
-Lines 89 and 93 are **two independent rolls of the same dice**. Every
-creature in the world writes `move_energy` as `0d0+N`, which has no random
-part, so the live `ttmb` and the stored `move_energy` always agree today.
-Write `1d100+900` there and they would not.
+See [#14](../../issues/14), which needs the same
+machinery.
 
 ---
 
 ## What content actually uses
 
-104 creature `:Basic()` calls. Distribution of the live argument:
+104 creature definitions. Speeds, as content now writes them:
 
-| `move_energy` | Creatures | Relative to the hero |
-|---|---|---|
-| `0d0+700` | 1 | 43% more actions |
-| `0d0+800` | 2 | 25% more |
-| `0d0+900` | 7 | 11% more |
-| `0d0+1000` | 93 | the same |
-| `0d0+1500` | 1 | 33% fewer |
+| `speed` | `ttmb` | Creatures | Relative to the hero |
+|---|---|---|---|
+| 143 | 700 | 1 | 43% more actions |
+| 125 | 800 | 2 | 25% more |
+| 111 | 900 | 7 | 11% more |
+| ~100 | ~1000 | 67 | the same |
+| 96 | ~1040 | 12 | 4% fewer |
+| 86 | ~1170 | 4 | 15% fewer |
+| 76 | ~1320 | 5 | 25% fewer |
+| 67 | 1500 | 1 | 33% fewer |
+| 56 | ~1800 | 4 | 44% fewer |
+| 46 | ~2200 | 1 | 55% fewer |
 
-So in practice the speed system has one setting and eleven exceptions:
+The ends: **Roderick** is the quickest thing in the world; the **grey
+ooze** is the slowest, at rather under half a person's pace, with the
+**gelatinous cube** and the three crawlers just above it.
 
-- **Fastest:** Roderik, `0d0+700`
-- **Faster:** Ahkulan, Torin, the high priest, both bats, three fiends,
-  the volcano's inhabitant — 800 or 900
-- **Slowest:** Beelzevile, `0d0+1500` — the only creature in the game
-  slower than the player
-
-Everything else, from a rat to a dragon, moves at exactly the hero's pace.
-
----
+Most creatures still declare their speed as dice — the gelatinous cube
+is `1d10+50` — so individuals of a kind differ by a few per cent, and a
+kind whose range straddles 100 (the centipedes, `1d30+80`) has some
+members quicker than the hero and some slower.
 
 ## Non-creatures on the same clock
 
@@ -272,15 +247,28 @@ a periodic callback, and it sets both fields from its argument.
 
 ---
 
-## If this were to be fixed
+## What is left
 
-Nothing here is broken in the sense of crashing; the system works, it is just much smaller than it looks. Three separable pieces of work:
+Movement speed is done: the dead `base_speed` and the never-authored
+`move_energy` are gone, content declares one honest `speed`, and the
+conversion was applied so that **no creature became faster than it was**
+- 26 slowed to the pace they had always claimed, the rest held at the
+hero's.
 
-1. **Retire or honour `base_speed`.** Either delete the first argument of `:Basic()` - 104 call sites, mechanical — or decide that it, and not `move_energy`, is the speed, convert its 26 values from rate to duration, and drop the second argument instead. The second is a world-wide rebalance, because it would give 30 creatures a speed they have never had.
-2. **Spend the differences that already exist.** The eleven creatures that are not 1000 are the only speed variety in the game. If more is wanted, it costs nothing but content edits.
-3. **Per-action costs**, if attack speed is to mean anything - see [#14](../issues/14). `MeleeAttack()` already computes the number; `Run()` would have to charge it instead of the flat `GetSpeed()`.
+What remains:
 
-(1) and (2) need no save version bump. (3) does, if a cooldown or a partial-turn remainder has to persist.
+1. **The clamp.** 67 creatures declared themselves faster than the hero
+   and were held at 100 rather than being let loose. For most that was
+   rounding (`1d10+95` is a hundred), but eight meant it: the giant bee
+   and wasp (250), Gekta (205), the death beetle (170), the huge bat,
+   werewolf, lemure and killer beetle (150). Un-clamping those is a
+   deliberate difficulty change, one creature at a time.
+2. **Per-action costs**, so that `attack_energy` means something; see
+   [Attack time](../../issues/14).
+3. **Experience does not know about time.** `GetCreatureStrength()` is
+   `thit * tdmg * GetMaxHP()`, with no term for how often a creature
+   acts. A gelatinous cube is now markedly easier and pays exactly what
+   it always did.
 
 ---
 
@@ -294,9 +282,9 @@ Nothing here is broken in the sense of crashing; the system works, it is just mu
 | the turn charge | `creature/creature.cpp:474` |
 | hunger and burden multipliers | `creature/creature.cpp:798` |
 | the `Sp:` display | `creature/creature.cpp:687` |
-| the three rolls, live and dead | `creature/anycr.cpp:89-94` |
-| `:Basic()` | `creature/anycr.cpp:378` |
-| `SetMoveEnergy` for the hero | `creature/creature.h:419`, `lua/api_actor.cpp:337` |
+| speed rolled and inverted | `creature/anycr.cpp:89` |
+| `:Basic()` | `creature/anycr.cpp:376` |
+| `SpeedToTurnTime` / `SetSpeed` | `creature/creature.h`, `lua/api_actor.cpp` |
 | `Slower` | `magic/modifiers.cpp:274`, `magic/modifiers.h:91` |
 | game clock | `game/xtime.cpp:116` |
-| race speeds | `world/hero.lua:33-100` |
+| race speeds | `world/hero.lua` |
